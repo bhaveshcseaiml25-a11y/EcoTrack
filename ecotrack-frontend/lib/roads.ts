@@ -49,20 +49,44 @@ export function buildRouteUrl(points: LatLng[]) {
   return `${ROUTING_URL}/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false`
 }
 
-/** points = [lat, lng] pairs in visiting order. Resolves to null on any failure (never throws). */
-export async function fetchRoadRoute(points: LatLng[]): Promise<RoadRoute | null> {
-  if (points.length < 2 || points.length > MAX_WAYPOINTS) return null
+export const RETRY_DELAY_MS = 1200
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+type Attempt = { route: RoadRoute | null; retry: boolean; reason?: string }
+
+async function attempt(url: string): Promise<Attempt> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
-    const res = await fetch(buildRouteUrl(points), { signal: controller.signal })
-    if (!res.ok) return null
-    return parseOsrmResponse(await res.json())
-  } catch {
-    return null
+    const res = await fetch(url, { signal: controller.signal })
+    // Busy or overloaded server: worth one more try. Other HTTP errors are final.
+    if (res.status === 429 || res.status >= 500) return { route: null, retry: true, reason: `HTTP ${res.status}` }
+    if (!res.ok) return { route: null, retry: false, reason: `HTTP ${res.status}` }
+    const route = parseOsrmResponse(await res.json())
+    return route ? { route, retry: false } : { route: null, retry: false, reason: 'no road route found for these stops' }
+  } catch (e) {
+    // Network error, blocked request (CORS, ad blocker, offline) or timeout.
+    return { route: null, retry: true, reason: (e as Error)?.message || 'request failed' }
   } finally {
     clearTimeout(timer)
   }
+}
+
+/**
+ * points = [lat, lng] pairs in visiting order. Resolves to null on any failure (never throws).
+ * Retries once after a short pause if the server is busy or the request failed; the reason for
+ * a final failure is written to the browser console.
+ */
+export async function fetchRoadRoute(points: LatLng[]): Promise<RoadRoute | null> {
+  if (points.length < 2 || points.length > MAX_WAYPOINTS) return null
+  const url = buildRouteUrl(points)
+  let result = await attempt(url)
+  if (!result.route && result.retry) {
+    await sleep(RETRY_DELAY_MS)
+    result = await attempt(url)
+  }
+  if (!result.route) console.warn(`[EcoTrack] Road routing failed (${result.reason}). Using straight-line estimate.`, ROUTING_URL)
+  return result.route
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10

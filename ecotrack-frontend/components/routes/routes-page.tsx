@@ -48,7 +48,7 @@ export function RoutesPage() {
                   notify({
                     tone: 'warning',
                     title: 'Road routing unavailable',
-                    description: 'Showing straight-line estimates for some routes. Check your internet connection and generate again.',
+                    description: 'Showing straight-line estimates for some routes. Check your internet connection and generate again. Press F12 and open Console to see the reason.',
                   })
                 }
               }}
