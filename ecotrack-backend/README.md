@@ -1,4 +1,4 @@
-  # EcoTrack Backend (FastAPI)
+# EcoTrack Backend (FastAPI)
 
 REST API for the EcoTrack smart waste management frontend (Next.js). Bin fill levels are **simulated** (no IoT hardware) and notifications are **in-app only** (no real SMS/email).
 
@@ -62,7 +62,19 @@ Uploaded complaint images are served at `/uploads/<file>`; the `imageUrl` field 
 
 - **Status bands:** 0–49 normal, 50–79 moderate, 80–99 almost full, 100 full.
 - **Alerts:** created automatically whenever a bin update crosses the configured thresholds (default warning 80, high 90, critical 100). Going to a higher severity closes the old alert and opens a new one. Dropping below the warning threshold, resetting or collecting a bin auto-resolves its open alerts.
-- **Route optimisation (simulated):** bins at/above the warning threshold are grouped greedily onto the nearest vehicle with spare capacity, then ordered by nearest-neighbour. Distances are straight-line, with a fixed 25 km/h and 4 min per stop. "Time saved" compares against visiting the same bins in ID order. Every response carries `simulated: true`. Replace `app/services/routing.py::plan_routes` with a real solver later; the rest of the app does not change.
+- **Route optimisation (simulated):** bins at/above the warning threshold are grouped greedily onto the nearest vehicle with spare capacity, then ordered by nearest-neighbour (straight-line). Every response carries `simulated: true`. Replace `app/services/routing.py::plan_routes` with a real solver later; the rest of the app does not change.
+- **Roads, not straight lines:** after the stops are ordered, the backend asks an OSRM routing server for the driving path vehicle → stops → depot. Each route then has `geometry` (`[[lat, lng], ...]` following the roads), road-based `distanceKm` and `estimatedMinutes` (plus 4 min per stop), and `distanceSource: "road"`. If the server is off, unreachable or fails, `geometry` is `null`, `distanceSource` is `"straight-line"` and the old estimate (25 km/h) is used. "Time saved" is still an estimate: the ID-order baseline is scaled by the road/straight-line ratio of the planned route. Stop *order* is still chosen with straight-line distances, so it is a good route, not a proven shortest one.
+  - Settings: `ECOTRACK_ROUTING_ENABLED` (default `true`), `ECOTRACK_ROUTING_URL` (default the public OSRM demo, `https://router.project-osrm.org`), `ECOTRACK_ROUTING_TIMEOUT` (seconds, default 8).
+  - The public OSRM server is for light demo use only and has no uptime guarantee. For heavier use run your own OSRM/Valhalla and set the URL.
+  - Draw `route.geometry` on the map instead of joining the stops (see below). Older databases get the two new columns added automatically on start.
+
+**Drawing the road path (react-leaflet):**
+```tsx
+<Polyline
+  positions={route.geometry ?? route.stops.map(s => [s.latitude, s.longitude] as [number, number])}
+  pathOptions={{ color: route.color, weight: 5 }}
+/>
+```
 - **Auto simulation:** turn on `system.simulationAutoTick` in Settings and a background task raises a few random bins every `ECOTRACK_SIM_INTERVAL_SECONDS`.
 - **Complaints:** IDs look like `CMP-2026-00012`. Setting status `assigned` or `resolved` requires an assigned worker. Images: JPEG/PNG/WebP, max 5 MB.
 

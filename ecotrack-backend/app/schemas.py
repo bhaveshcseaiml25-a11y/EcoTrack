@@ -126,6 +126,10 @@ class RouteOut(CamelModel):
     baseline_distance_km: float
     baseline_minutes: int
     time_saved_minutes: int
+    # Path to draw on the map: [[lat, lng], ...]. Follows roads when distanceSource is "road";
+    # null means no road data, so the frontend may join the stops instead.
+    geometry: list[list[float]] | None = None
+    distance_source: Literal["road", "straight-line"] = "straight-line"
     progress_pct: int
     created_at: UTCDateTime
     started_at: UTCDateTime | None = None
@@ -140,8 +144,9 @@ class RouteSummary(CamelModel):
     estimated_time_saved_minutes: int
     simulated: bool = True
     note: str = (
-        "Simulated estimate: straight-line distances, fixed average speed and "
-        "per-stop service time. Not a real-road routing result."
+        "Simulated estimate. Distances and driving times come from a road-routing service when "
+        "available (otherwise straight-line distances at a fixed speed), plus a fixed time per stop. "
+        "Time saved is estimated against visiting the same bins in ID order."
     )
 
 

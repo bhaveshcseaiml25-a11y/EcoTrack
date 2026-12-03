@@ -16,7 +16,7 @@ from app.schemas import (
     VehicleOut,
     VehicleStatusIn,
 )
-from app.services import routing
+from app.services import roads, routing
 from app.services.alerts import set_fill_level
 from app.services.settings_service import get_thresholds
 
@@ -106,16 +106,34 @@ def optimize_routes(db: Session = Depends(get_db)):
 
     plan = routing.plan_routes(points, specs, depot=(cfg.city_lat, cfg.city_lng))
 
+    start_of = {v.id: (v.latitude, v.longitude) for v in specs}
+    depot = (cfg.city_lat, cfg.city_lng)
+
     created: list[Route] = []
     for i, pr in enumerate(plan.routes):
+        distance_km, est_minutes = pr.distance_km, pr.est_minutes
+        baseline_km, baseline_min = pr.baseline_distance_km, pr.baseline_minutes
+        geometry, source = None, "straight-line"
+
+        # Follow real roads when the routing service answers; otherwise keep straight-line estimates.
+        path = [start_of[pr.vehicle_id]] + [(s.lat, s.lng) for s in pr.stops] + [depot]
+        road = roads.road_route(path)
+        if road:
+            distance_km, est_minutes, baseline_km, baseline_min = routing.road_estimates(
+                pr, road.distance_km, road.duration_minutes
+            )
+            geometry, source = road.geometry, "road"
+
         route = Route(
             vehicle_id=pr.vehicle_id,
             color=ROUTE_COLORS[i % len(ROUTE_COLORS)],
             status="planned",
-            distance_km=pr.distance_km,
-            est_minutes=pr.est_minutes,
-            baseline_distance_km=pr.baseline_distance_km,
-            baseline_minutes=pr.baseline_minutes,
+            distance_km=distance_km,
+            est_minutes=est_minutes,
+            baseline_distance_km=baseline_km,
+            baseline_minutes=baseline_min,
+            geometry=geometry,
+            distance_source=source,
             stops=[
                 RouteStop(bin_id=s.id, sequence=n + 1, load_kg=s.load_kg) for n, s in enumerate(pr.stops)
             ],

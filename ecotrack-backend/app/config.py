@@ -21,6 +21,16 @@ class Settings:
         default_factory=lambda: int(os.getenv("ECOTRACK_SIM_INTERVAL_SECONDS", "15"))
     )
     max_upload_bytes: int = 5 * 1024 * 1024
+    # Road routing (OSRM-compatible server). The public demo server is for light demo use only.
+    routing_enabled: bool = field(
+        default_factory=lambda: os.getenv("ECOTRACK_ROUTING_ENABLED", "true").lower() in ("1", "true", "yes")
+    )
+    routing_url: str = field(
+        default_factory=lambda: os.getenv("ECOTRACK_ROUTING_URL", "https://router.project-osrm.org").rstrip("/")
+    )
+    routing_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("ECOTRACK_ROUTING_TIMEOUT", "8"))
+    )
 
 
 settings = Settings()
