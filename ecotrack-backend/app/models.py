@@ -85,6 +85,9 @@ class Route(Base):
     est_minutes: Mapped[int] = mapped_column(Integer, default=0)
     baseline_distance_km: Mapped[float] = mapped_column(Float, default=0)
     baseline_minutes: Mapped[int] = mapped_column(Integer, default=0)
+    # [[lat, lng], ...] following real roads; None when only straight-line estimates are available
+    geometry: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    distance_source: Mapped[str] = mapped_column(String(20), default="straight-line")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -71,6 +71,10 @@ export interface CollectionRoute {
   estimatedTime: number
   baselineDistance: number
   baselineTime: number
+  /** Driving path [lat, lng][] following real roads; absent when only straight-line estimates exist. */
+  roadPath?: [number, number][]
+  /** Where distance/time came from. Routes saved before this field existed are straight-line. */
+  distanceSource?: 'road' | 'straight-line'
   status: RouteStatus
   createdAt: string
 }

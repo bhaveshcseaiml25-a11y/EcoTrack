@@ -70,6 +70,8 @@ def route_out(r: Route) -> RouteOut:
         baseline_distance_km=r.baseline_distance_km,
         baseline_minutes=r.baseline_minutes,
         time_saved_minutes=max(0, r.baseline_minutes - r.est_minutes),
+        geometry=r.geometry,
+        distance_source=r.distance_source or "straight-line",
         progress_pct=r.progress_pct,
         created_at=r.created_at,
         started_at=r.started_at,

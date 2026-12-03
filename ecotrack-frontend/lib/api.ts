@@ -4,9 +4,10 @@
  * real backend without touching UI components. Set NEXT_PUBLIC_ECOTRACK_API_URL
  * and replace the bodies below with `request(...)` calls when the backend is ready.
  */
-import { STORAGE_KEY } from './constants'
+import { CITY_CENTER, STORAGE_KEY } from './constants'
 import { applyFillLevel, clampFill, makeId, optimizeRoutes, reconcileAlerts } from './logic'
 import { createSeedDatabase } from './mock-data'
+import { withRoadPath } from './roads'
 import { buildAnalytics, type AnalyticsQuery } from './analytics'
 import type {
   Complaint,
@@ -115,9 +116,19 @@ export function resolveAlert(id: string) {
 
 /* ---------------- Routes ---------------- */
 
-export function generateCollectionRoutes() {
+export async function generateCollectionRoutes() {
+  // Plan from a snapshot, then ask the routing service for real road paths (falls back to
+  // straight-line estimates if it is unreachable). Done before mutate() so storage is not
+  // read and written across a network wait.
+  const snapshot = load()
+  const planned = optimizeRoutes(snapshot.bins, snapshot.vehicles, snapshot.settings.thresholds)
+  const depotOf = (vehicleId: string): [number, number] => {
+    const v = snapshot.vehicles.find((x) => x.id === vehicleId)
+    return v ? [v.depotLatitude, v.depotLongitude] : CITY_CENTER
+  }
+  const routes = await Promise.all(planned.map((r) => withRoadPath(r, depotOf(r.vehicleId))))
+
   return mutate((db) => {
-    const routes = optimizeRoutes(db.bins, db.vehicles, db.settings.thresholds)
     const assigned = new Map(routes.map((r) => [r.vehicleId, r.id]))
     const vehicles = db.vehicles.map((v) => {
       if (v.status === 'maintenance') return v

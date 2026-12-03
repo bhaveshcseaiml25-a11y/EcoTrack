@@ -79,6 +79,30 @@ def estimate_minutes(distance_km: float, n_stops: int, avg_speed_kmh: float, min
     return round(distance_km / avg_speed_kmh * 60 + n_stops * minutes_per_stop)
 
 
+def road_estimates(
+    planned: "PlannedRoute",
+    road_km: float,
+    road_minutes: float,
+    minutes_per_stop: float = 4.0,
+) -> tuple[float, int, float, int]:
+    """Replace straight-line numbers with road numbers.
+
+    Returns (distance_km, est_minutes, baseline_distance_km, baseline_minutes).
+    Only the optimised path is routed on roads; the baseline (stops in ID order) is scaled by the
+    same road/straight-line ratio, so 'time saved' stays an estimate, not a measured value.
+    """
+    ratio = road_km / planned.distance_km if planned.distance_km > 0 else 1.0
+    baseline_km = max(planned.baseline_distance_km * ratio, road_km)
+    drive_ratio = road_minutes / road_km if road_km > 0 else 0.0
+    service = len(planned.stops) * minutes_per_stop
+    return (
+        round(road_km, 2),
+        round(road_minutes + service),
+        round(baseline_km, 2),
+        round(baseline_km * drive_ratio + service),
+    )
+
+
 def plan_routes(
     bins: list[Point],
     vehicles: list[VehicleSpec],
