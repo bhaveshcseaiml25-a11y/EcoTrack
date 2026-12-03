@@ -147,11 +147,15 @@ export default function CityMap({
           if (!v) return null
           const color = routeColor.get(r.vehicleId)!
           const dim = highlightRouteId && highlightRouteId !== r.id
-          const path: [number, number][] = [
-            [v.depotLatitude, v.depotLongitude],
-            ...r.orderedStops.map((s) => [s.latitude, s.longitude] as [number, number]),
-            [v.depotLatitude, v.depotLongitude],
-          ]
+          // Follow real roads when available; otherwise join the stops with straight lines.
+          const path: [number, number][] =
+            r.roadPath && r.roadPath.length > 1
+              ? r.roadPath
+              : [
+                  [v.depotLatitude, v.depotLongitude],
+                  ...r.orderedStops.map((s) => [s.latitude, s.longitude] as [number, number]),
+                  [v.depotLatitude, v.depotLongitude],
+                ]
           return (
             <Polyline
               key={r.id}
@@ -159,7 +163,8 @@ export default function CityMap({
               pathOptions={{ color, weight: dim ? 3 : 5, opacity: dim ? 0.25 : 0.85, dashArray: r.status === 'completed' ? '6 8' : undefined }}
             >
               <Tooltip sticky>
-                {v.vehicleName} · {r.orderedStops.length} stops · {r.estimatedDistance} km (simulated)
+                {v.vehicleName} · {r.orderedStops.length} stops · {r.estimatedDistance} km{' '}
+                {r.distanceSource === 'road' ? 'by road (estimate)' : '(straight-line estimate)'}
               </Tooltip>
             </Polyline>
           )

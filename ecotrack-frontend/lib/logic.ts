@@ -98,7 +98,7 @@ export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: numb
 /** Straight-line distance inflated by a typical urban road-network factor. Simulated until a routing API is used. */
 const ROAD_FACTOR = 1.35
 const AVG_SPEED_KMH = 22
-const MINUTES_PER_STOP = 4
+export const MINUTES_PER_STOP = 4
 
 type Point = { latitude: number; longitude: number }
 

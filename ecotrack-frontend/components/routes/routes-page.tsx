@@ -12,7 +12,7 @@ import { useStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
 export function RoutesPage() {
-  const { db, run, busy } = useStore()
+  const { db, run, busy, notify } = useStore()
   const [highlight, setHighlight] = useState<string | null>(null)
   if (!db) return null
 
@@ -28,7 +28,7 @@ export function RoutesPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Route optimization"
-        description={`Generates collection routes for bins at or above ${t.warning}% using a simulated nearest-neighbour + 2-opt optimizer. Distances are straight-line estimates.`}
+        description={`Generates collection routes for bins at or above ${t.warning}% using a simulated nearest-neighbour + 2-opt optimizer. Paths follow real roads when the routing service is reachable; otherwise distances are straight-line estimates.`}
         actions={
           <>
             {db.routes.length > 0 && (
@@ -38,15 +38,22 @@ export function RoutesPage() {
             )}
             <Button
               disabled={busy === 'routes' || pendingBins.length === 0}
-              onClick={() =>
-                run('routes', api.generateCollectionRoutes, {
+              onClick={async () => {
+                const next = await run('routes', api.generateCollectionRoutes, {
                   tone: 'success',
                   title: 'Optimized routes generated',
                   description: `${pendingBins.length} bins assigned across the active fleet.`,
                 })
-              }
+                if (next?.routes.some((r) => r.distanceSource !== 'road')) {
+                  notify({
+                    tone: 'warning',
+                    title: 'Road routing unavailable',
+                    description: 'Showing straight-line estimates for some routes. Check your internet connection and generate again.',
+                  })
+                }
+              }}
             >
-              <Navigation /> Generate optimized routes
+              <Navigation /> {busy === 'routes' ? 'Finding road routes…' : 'Generate optimized routes'}
             </Button>
           </>
         }
@@ -123,7 +130,7 @@ export function RoutesPage() {
                     </div>
                     <div className="border-x p-2">
                       <p className="font-semibold tabular-nums">{r.estimatedDistance} km</p>
-                      <p className="text-muted-foreground">distance</p>
+                      <p className="text-muted-foreground">{r.distanceSource === 'road' ? 'by road (est.)' : 'straight-line est.'}</p>
                     </div>
                     <div className="p-2">
                       <p className="font-semibold tabular-nums">{formatMinutes(r.estimatedTime)}</p>
