@@ -10,6 +10,7 @@ import { createSeedDatabase } from './mock-data'
 import { withRoadPath } from './roads'
 import { buildAnalytics, type AnalyticsQuery } from './analytics'
 import type {
+  CollectionRoute,
   Complaint,
   ComplaintCategory,
   ComplaintStatus,
@@ -126,7 +127,9 @@ export async function generateCollectionRoutes() {
     const v = snapshot.vehicles.find((x) => x.id === vehicleId)
     return v ? [v.depotLatitude, v.depotLongitude] : CITY_CENTER
   }
-  const routes = await Promise.all(planned.map((r) => withRoadPath(r, depotOf(r.vehicleId))))
+  // One request at a time: the free public routing server limits parallel requests.
+  const routes: CollectionRoute[] = []
+  for (const r of planned) routes.push(await withRoadPath(r, depotOf(r.vehicleId)))
 
   return mutate((db) => {
     const assigned = new Map(routes.map((r) => [r.vehicleId, r.id]))

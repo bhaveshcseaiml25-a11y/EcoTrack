@@ -28,7 +28,7 @@ export function RoutesPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Route optimization"
-        description={`Generates collection routes for bins at or above ${t.warning}% using a simulated nearest-neighbour + 2-opt optimizer. Paths follow real roads when the routing service is reachable; otherwise distances are straight-line estimates.`}
+        description={`Generates collection routes for bins at or above ${t.warning}% and plans each vehicle's stop order and path on the real road network with OSRM. If the routing service is unreachable it falls back to a nearest-neighbour + 2-opt plan with straight-line distance estimates.`}
         actions={
           <>
             {db.routes.length > 0 && (
@@ -48,7 +48,7 @@ export function RoutesPage() {
                   notify({
                     tone: 'warning',
                     title: 'Road routing unavailable',
-                    description: 'Showing straight-line estimates for some routes. Check your internet connection and generate again.',
+                    description: 'Showing straight-line estimates for some routes. Check your internet connection and generate again. Press F12 and open Console to see the reason.',
                   })
                 }
               }}
