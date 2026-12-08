@@ -16,9 +16,157 @@ import type {
   ComplaintStatus,
   Database,
   Settings,
+  SmartBin,
+  Vehicle
 } from './types'
 
-export const API_BASE_URL = process.env.NEXT_PUBLIC_ECOTRACK_API_URL ?? ''
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_ECOTRACK_API_URL ?? 'http://localhost:8000/api/v1')
+    .replace(/\/$/, '')
+
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  headers.set('Accept', 'application/json')
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers })
+  if (!response.ok) {
+    throw new Error(`API ${response.status}: ${await response.text()}`)
+  }
+  return response.json() as Promise<T>
+}
+type ApiBin = {
+  id: string
+  latitude: number
+  longitude: number
+  location: string
+  area: string
+  category: string
+  fillLevel: number
+  status: 'normal' | 'moderate' | 'almost_full' | 'full'
+  lastUpdated: string
+}
+
+type ApiVehicle = {
+  id: string
+  name: string
+  driver: string
+  status: 'available' | 'active' | 'maintenance'
+  latitude: number
+  longitude: number
+  capacityKg: number
+}
+type BackendRouteOut = {
+  id: number
+  vehicle: { id: string }
+  status: 'planned' | 'in_progress' | 'completed'
+  stops: Array<{
+    binId: string
+    location: string
+    area: string
+    latitude: number
+    longitude: number
+    collected: boolean
+  }>
+  distanceKm: number
+  estimatedMinutes: number
+  baselineDistanceKm: number
+  baselineMinutes: number
+  geometry: number[][] | null
+  distanceSource: 'road' | 'straight-line'
+  createdAt: string
+}
+
+function mapBackendRoute(r: BackendRouteOut): CollectionRoute {
+  return {
+    id: String(r.id),
+    vehicleId: r.vehicle.id,
+    binIds: r.stops.map((s) => s.binId),
+    orderedStops: r.stops.map((s) => ({
+      binId: s.binId,
+      location: `${s.location}, ${s.area}`,
+      latitude: s.latitude,
+      longitude: s.longitude,
+      collected: s.collected,
+    })),
+    estimatedDistance: r.distanceKm,
+    estimatedTime: r.estimatedMinutes,
+    baselineDistance: r.baselineDistanceKm,
+    baselineTime: r.baselineMinutes,
+    roadPath: r.geometry?.map(([lat, lng]) => [lat, lng] as [number, number]),
+    distanceSource: r.distanceSource,
+    status:
+      r.status === 'in_progress'
+        ? 'in-progress'
+        : r.status === 'completed'
+          ? 'completed'
+          : 'scheduled',
+    createdAt: r.createdAt,
+  }
+}
+
+async function fetchBackendRoutes(): Promise<CollectionRoute[]> {
+  const routes = await request<BackendRouteOut[]>('/routes')
+  return routes.map(mapBackendRoute)
+}
+
+export async function startRoute(routeId: string): Promise<Database> {
+  await request<BackendRouteOut>(
+    `/routes/${encodeURIComponent(routeId)}/start`,
+    { method: 'POST' },
+  )
+
+  const routes = await fetchBackendRoutes()
+  const routeByVehicle = new Map(
+    routes.map((route) => [route.vehicleId, route.id]),
+  )
+  const mapData = await fetchBackendMapData(routeByVehicle)
+
+  return mutate((db) => ({
+    ...db,
+    ...mapData,
+    routes,
+  }))
+}
+
+async function fetchBackendMapData(routeByVehicle = new Map<string, string>()) {
+  const [binResult, apiVehicles] = await Promise.all([
+    request<{ items: ApiBin[]; total: number }>('/bins?limit=500'),
+    request<ApiVehicle[]>('/vehicles'),
+  ])
+
+  const bins: SmartBin[] = binResult.items.map((b) => ({
+    id: b.id,
+    latitude: b.latitude,
+    longitude: b.longitude,
+    location: b.location,
+    area: b.area,
+    fillLevel: b.fillLevel,
+    wasteCategory: b.category,
+    status: b.status === 'almost_full' ? 'almost-full' : b.status,
+    lastUpdated: b.lastUpdated,
+    alertTier: 0,
+  }))
+
+  const vehicles: Vehicle[] = apiVehicles.map((v) => ({
+    id: v.id,
+    vehicleName: v.name,
+    driver: v.driver,
+    latitude: v.latitude,
+    longitude: v.longitude,
+    depotLatitude: v.latitude,
+    depotLongitude: v.longitude,
+    status:
+      routeByVehicle.has(v.id) || v.status === 'active'
+        ? 'on-route'
+        : v.status,
+    capacityKg: v.capacityKg,
+    assignedRoute: routeByVehicle.get(v.id) ?? null,
+  }))
+
+  return { bins, vehicles }
+}
 
 const LATENCY_MS = 180
 const delay = <T,>(value: T, ms = LATENCY_MS) => new Promise<T>((r) => setTimeout(() => r(value), ms))
@@ -55,8 +203,13 @@ function mutate(fn: (db: Database) => Database): Promise<Database> {
 
 /* ---------------- Database snapshot ---------------- */
 
-export function fetchDatabase() {
-  return delay(load())
+export async function fetchDatabase() {
+  const db = load()
+  const routeByVehicle = new Map<string, string>(
+    db.routes.map((r) => [r.vehicleId, r.id]),
+  )
+  const mapData = await fetchBackendMapData(routeByVehicle)
+  return delay({ ...db, ...mapData })
 }
 
 export function resetSimulation() {
@@ -117,82 +270,127 @@ export function resolveAlert(id: string) {
 
 /* ---------------- Routes ---------------- */
 
-export async function generateCollectionRoutes() {
-  // Plan from a snapshot, then ask the routing service for real road paths (falls back to
-  // straight-line estimates if it is unreachable). Done before mutate() so storage is not
-  // read and written across a network wait.
-  const snapshot = load()
-  const planned = optimizeRoutes(snapshot.bins, snapshot.vehicles, snapshot.settings.thresholds)
-  const depotOf = (vehicleId: string): [number, number] => {
-    const v = snapshot.vehicles.find((x) => x.id === vehicleId)
-    return v ? [v.depotLatitude, v.depotLongitude] : CITY_CENTER
-  }
-  // One request at a time: the free public routing server limits parallel requests.
-  const routes: CollectionRoute[] = []
-  for (const r of planned) routes.push(await withRoadPath(r, depotOf(r.vehicleId)))
+type BackendOptimizeResult = {
+  routes: Array<{
+    id: number
+    vehicle: { id: string }
+    status: 'planned' | 'in_progress' | 'completed'
+    stops: Array<{
+      binId: string
+      location: string
+      area: string
+      latitude: number
+      longitude: number
+      collected: boolean
+    }>
+    distanceKm: number
+    estimatedMinutes: number
+    baselineDistanceKm: number
+    baselineMinutes: number
+    geometry: number[][] | null
+    distanceSource: 'road' | 'straight-line'
+    createdAt: string
+  }>
+}
 
-  return mutate((db) => {
-    const assigned = new Map(routes.map((r) => [r.vehicleId, r.id]))
-    const vehicles = db.vehicles.map((v) => {
-      if (v.status === 'maintenance') return v
-      const routeId = assigned.get(v.id) ?? null
-      return {
-        ...v,
-        latitude: v.depotLatitude,
-        longitude: v.depotLongitude,
-        assignedRoute: routeId,
-        status: routeId ? ('on-route' as const) : ('available' as const),
-      }
-    })
-    return { ...db, routes, vehicles }
+export async function generateCollectionRoutes(): Promise<Database> {
+  const result = await request<BackendOptimizeResult>('/routes/optimize', {
+    method: 'POST',
   })
+
+  const routes: CollectionRoute[] = result.routes.map((r) => ({
+    id: String(r.id),
+    vehicleId: r.vehicle.id,
+    binIds: r.stops.map((s) => s.binId),
+    orderedStops: r.stops.map((s) => ({
+      binId: s.binId,
+      location: `${s.location}, ${s.area}`,
+      latitude: s.latitude,
+      longitude: s.longitude,
+      collected: s.collected,
+    })),
+    estimatedDistance: r.distanceKm,
+    estimatedTime: r.estimatedMinutes,
+    baselineDistance: r.baselineDistanceKm,
+    baselineTime: r.baselineMinutes,
+    roadPath: r.geometry?.map(([lat, lng]) => [lat, lng] as [number, number]),
+    distanceSource: r.distanceSource,
+    status:
+      r.status === 'in_progress'
+        ? 'in-progress'
+        : r.status === 'completed'
+          ? 'completed'
+          : 'scheduled',
+    createdAt: r.createdAt,
+  }))
+
+  const routeByVehicle = new Map<string, string>(
+  routes.map((r) => [r.vehicleId, r.id]),
+)
+const mapData = await fetchBackendMapData(routeByVehicle)
+
+return mutate((db) => ({
+  ...db,
+  ...mapData,
+  routes,
+}))
 }
 
 /** Simulates the vehicle reaching its next stop and emptying that bin. */
-export function advanceRoute(routeId: string) {
-  return mutate((db) => {
-    const route = db.routes.find((r) => r.id === routeId)
-    if (!route || route.status === 'completed') return db
-    const idx = route.orderedStops.findIndex((s) => !s.collected)
-    if (idx === -1) return db
-    const stop = route.orderedStops[idx]
-    const now = new Date().toISOString()
+export async function advanceRoute(routeId: string): Promise<Database> {
+  const route = (await fetchBackendRoutes()).find((r) => r.id === routeId)
+  if (!route) {
+    throw new Error(`Route ${routeId} was not found in FastAPI`)
+  }
 
-    const orderedStops = route.orderedStops.map((s, i) => (i === idx ? { ...s, collected: true } : s))
-    const done = orderedStops.every((s) => s.collected)
-    const routes = db.routes.map((r) =>
-      r.id === routeId ? { ...r, orderedStops, status: done ? ('completed' as const) : ('in-progress' as const) } : r,
-    )
+  const stop = route.orderedStops.find((s) => !s.collected)
+  if (!stop) return mutate((db) => db)
 
-    let alerts = db.alerts
-    let collectedKg = 0
-    const bins = db.bins.map((b) => {
-      if (b.id !== stop.binId) return b
-      collectedKg = Math.round(b.fillLevel * 2.4)
-      const { bin } = applyFillLevel(b, Math.round(Math.random() * 6), db.settings.thresholds, now)
-      alerts = reconcileAlerts(alerts, bin, null, now)
-      return bin
-    })
+  const result = await request<{ route: BackendRouteOut }>(
+    `/routes/${encodeURIComponent(routeId)}/stops/${encodeURIComponent(stop.binId)}/collect`,
+    { method: 'POST' },
+  )
 
-    const vehicles = db.vehicles.map((v) => {
-      if (v.id !== route.vehicleId) return v
-      if (done) return { ...v, latitude: v.depotLatitude, longitude: v.depotLongitude, status: 'available' as const, assignedRoute: null }
-      return { ...v, latitude: stop.latitude, longitude: stop.longitude }
-    })
+  const updatedRoute = mapBackendRoute(result.route)
+  const activeRoutes = await fetchBackendRoutes()
+  const routes = activeRoutes.filter((r) => r.id !== updatedRoute.id)
+  routes.push(updatedRoute)
 
-    return { ...db, routes, bins, alerts, vehicles, collectedTodayKg: db.collectedTodayKg + collectedKg }
-  })
-}
+  const routeByVehicle = new Map(
+    activeRoutes.map((r) => [r.vehicleId, r.id]),
+  )
+  const mapData = await fetchBackendMapData(routeByVehicle)
 
-export function clearRoutes() {
   return mutate((db) => ({
     ...db,
-    routes: [],
-    vehicles: db.vehicles.map((v) =>
-      v.status === 'maintenance'
-        ? v
-        : { ...v, status: 'available' as const, assignedRoute: null, latitude: v.depotLatitude, longitude: v.depotLongitude },
-    ),
+    ...mapData,
+    routes: [
+      ...routes,
+      ...db.routes.filter(
+        (r) =>
+          r.status === 'completed' &&
+          r.id !== updatedRoute.id &&
+          !routes.some((active) => active.id === r.id),
+      ),
+    ],
+  }))
+}
+
+export async function clearRoutes(): Promise<Database> {
+  await request<{ deleted: number }>('/routes/planned', {
+    method: 'DELETE',
+  })
+
+  const routes = await fetchBackendRoutes()
+  const routeByVehicle = new Map<string, string>(
+    routes.map((route) => [route.vehicleId, route.id]),
+  )
+  const mapData = await fetchBackendMapData(routeByVehicle)
+
+  return mutate((db) => ({
+    ...db,
+    ...mapData,
+    routes,
   }))
 }
 

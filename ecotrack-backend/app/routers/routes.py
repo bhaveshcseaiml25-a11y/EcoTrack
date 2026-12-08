@@ -42,6 +42,20 @@ def _summary(routes: list[Route]) -> RouteSummary:
         estimated_time_saved_minutes=sum(max(0, r.baseline_minutes - r.est_minutes) for r in routes),
     )
 
+@router.delete("/routes/planned")
+def clear_planned_routes(db: Session = Depends(get_db)):
+    planned_ids = select(Route.id).where(Route.status == "planned")
+
+    db.execute(
+        delete(RouteStop).where(RouteStop.route_id.in_(planned_ids))
+    )
+    result = db.execute(
+        delete(Route).where(Route.status == "planned")
+    )
+    db.commit()
+
+    return {"deleted": result.rowcount or 0}
+
 
 @router.get("/vehicles", response_model=list[VehicleOut])
 def list_vehicles(db: Session = Depends(get_db)):
@@ -106,7 +120,7 @@ def optimize_routes(db: Session = Depends(get_db)):
 
     plan = routing.plan_routes(points, specs, depot=(cfg.city_lat, cfg.city_lng))
 
-    start_of = {v.id: (v.latitude, v.longitude) for v in specs}
+    start_of = {v.id: (v.lat, v.lng) for v in specs}
     depot = (cfg.city_lat, cfg.city_lng)
 
     created: list[Route] = []

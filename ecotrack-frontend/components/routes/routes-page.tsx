@@ -152,17 +152,39 @@ export function RoutesPage() {
                     ))}
                   </ol>
                   {r.status !== 'completed' && (
-                    <div className="border-t p-3">
-                      <Button
-                        size="sm"
-                        className="w-full"
-                        disabled={busy === r.id}
-                        onClick={() => run(r.id, () => api.advanceRoute(r.id), { tone: 'success', title: `${v?.vehicleName} collected next stop` })}
-                      >
-                        <CheckCircle2 /> Complete next stop
-                      </Button>
-                    </div>
-                  )}
+  <div className="flex flex-col gap-2 border-t p-3">
+    {r.status === 'scheduled' && (
+      <Button
+        size="sm"
+        variant="outline"
+        className="w-full"
+        disabled={busy === r.id}
+        onClick={() =>
+          run(r.id, () => api.startRoute(r.id), {
+            tone: 'info',
+            title: `${v?.vehicleName} started route`,
+          })
+        }
+      >
+        <Navigation /> Start route
+      </Button>
+    )}
+
+    <Button
+      size="sm"
+      className="w-full"
+      disabled={busy === r.id}
+      onClick={() =>
+        run(r.id, () => api.advanceRoute(r.id), {
+          tone: 'success',
+          title: `${v?.vehicleName} collected next stop`,
+        })
+      }
+    >
+      <CheckCircle2 /> Complete next stop
+    </Button>
+  </div>
+)}
                 </Card>
               )
             })
