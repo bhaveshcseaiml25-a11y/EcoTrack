@@ -28,7 +28,7 @@ export function RoutesPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Route optimization"
-        description={`Generates collection routes for bins at or above ${t.warning}% and plans each vehicle's stop order and path on the real road network with OSRM. If the routing service is unreachable it falls back to a nearest-neighbour + 2-opt plan with straight-line distance estimates.`}
+        description={`Generates collection routes for bins at or above ${t.warning}% and orders stops to reduce OSRM road distance, a proxy for fuel use. Drive time and fuel savings are estimates; if routing is unavailable it falls back to straight-line planning.`}
         actions={
           <>
             {db.routes.length > 0 && (

@@ -6,10 +6,9 @@
  * answers with an error, callers keep the straight-line estimate and the route is marked
  * `distanceSource: 'straight-line'`.
  *
- * Two OSRM services are used:
- *  - /trip  picks the visiting order on the road network (not straight-line distances) and returns
- *           the road path, distance and time in one request;
- *  - /route returns the road path for an order we already have (used if /trip fails).
+ * OSRM /table supplies pairwise road distances; a local TSP optimizer uses those distances to
+ * choose the stop order. OSRM /route then returns the road geometry, distance and drive time.
+ * If the matrix is unavailable, /trip is used as a road-following fallback.
  *
  * The default is the public OSRM demo server: free, no key, meant for light demo use only and
  * with no uptime guarantee. For heavier use run your own OSRM/Valhalla and set
@@ -31,6 +30,28 @@ const TIMEOUT_MS = 8000
 const MAX_WAYPOINTS = 90
 
 type RawLeg = { distance?: number; duration?: number; geometry?: { coordinates?: number[][] } }
+
+export interface RoadTable {
+  distances: number[][]
+  durations: number[][]
+}
+
+/** OSRM Table response, with distance and duration in metres and seconds. */
+export function parseOsrmTableResponse(payload: unknown, pointCount: number): RoadTable | null {
+  const p = payload as { code?: string; distances?: unknown; durations?: unknown } | null
+  if (!p || p.code !== 'Ok' || !Array.isArray(p.distances) || !Array.isArray(p.durations)) return null
+  const isMatrix = (matrix: unknown): matrix is number[][] =>
+    Array.isArray(matrix) &&
+    matrix.length === pointCount &&
+    matrix.every(
+      (row) =>
+        Array.isArray(row) &&
+        row.length === pointCount &&
+        row.every((value) => typeof value === 'number' && Number.isFinite(value)),
+    )
+  if (!isMatrix(p.distances) || !isMatrix(p.durations)) return null
+  return { distances: p.distances, durations: p.durations }
+}
 
 function toRoadRoute(r: RawLeg | undefined): RoadRoute | null {
   const coords = r?.geometry?.coordinates
@@ -87,6 +108,10 @@ export function buildTripUrl(points: LatLng[]) {
   return `${ROUTING_URL}/trip/v1/driving/${coordString(points)}?roundtrip=true&source=first&overview=full&geometries=geojson&steps=false`
 }
 
+export function buildTableUrl(points: LatLng[]) {
+  return `${ROUTING_URL}/table/v1/driving/${coordString(points)}?annotations=distance,duration`
+}
+
 export const RETRY_DELAY_MS = 1200
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
@@ -136,6 +161,134 @@ export async function fetchRoadTrip(depot: LatLng, stops: LatLng[]): Promise<Roa
   return fetchOsrm(buildTripUrl([depot, ...stops]), (p) => parseOsrmTripResponse(p, stops.length), 'trip')
 }
 
+export async function fetchRoadTable(points: LatLng[]): Promise<RoadTable | null> {
+  if (points.length < 2 || points.length > MAX_WAYPOINTS) return null
+  return fetchOsrm(buildTableUrl(points), (p) => parseOsrmTableResponse(p, points.length), 'distance table')
+}
+
+/**
+ * Choose a round-trip stop order that minimizes OSRM road distance, using time as a tie-breaker.
+ * Small tours are solved exactly with Held-Karp; larger tours use nearest-neighbour + 2-opt.
+ * Matrix index 0 is the depot; returned indexes refer to the stops (0 = first stop).
+ */
+export function optimizeStopOrderByRoadDistance(distances: number[][], durations?: number[][]): number[] | null {
+  const pointCount = distances.length
+  const stopCount = pointCount - 1
+  if (
+    stopCount < 1 ||
+    distances.some((row) => row.length !== pointCount || row.some((value) => !Number.isFinite(value))) ||
+    (durations !== undefined &&
+      (durations.length !== pointCount ||
+        durations.some((row) => row.length !== pointCount || row.some((value) => !Number.isFinite(value)))))
+  ) return null
+  if (stopCount === 1) return [0]
+
+  const tourTotal = (matrix: number[][], order: number[]) => {
+    let total = matrix[0][order[0] + 1]
+    for (let i = 1; i < order.length; i++) total += matrix[order[i - 1] + 1][order[i] + 1]
+    return total + matrix[order[order.length - 1] + 1][0]
+  }
+  const tourDistance = (order: number[]) => tourTotal(distances, order)
+  const tourDuration = (order: number[]) => durations ? tourTotal(durations, order) : 0
+  const isBetter = (distance: number, duration: number, bestDistance: number, bestDuration: number) =>
+    distance < bestDistance - 1e-6 || (Math.abs(distance - bestDistance) <= 1e-6 && duration < bestDuration)
+
+  if (stopCount <= 16) {
+    const stateCount = 1 << stopCount
+    const costs = new Float64Array(stateCount * stopCount)
+    costs.fill(Number.POSITIVE_INFINITY)
+    const times = new Float64Array(stateCount * stopCount)
+    times.fill(Number.POSITIVE_INFINITY)
+    const parent = new Int8Array(stateCount * stopCount)
+    parent.fill(-1)
+    for (let last = 0; last < stopCount; last++) {
+      costs[(1 << last) * stopCount + last] = distances[0][last + 1]
+      times[(1 << last) * stopCount + last] = durations?.[0][last + 1] ?? 0
+    }
+    for (let mask = 1; mask < stateCount; mask++) {
+      for (let last = 0; last < stopCount; last++) {
+        if (!(mask & (1 << last))) continue
+        const cost = costs[mask * stopCount + last]
+        if (!Number.isFinite(cost)) continue
+        for (let next = 0; next < stopCount; next++) {
+          if (mask & (1 << next)) continue
+          const nextMask = mask | (1 << next)
+          const index = nextMask * stopCount + next
+          const candidate = cost + distances[last + 1][next + 1]
+          const candidateTime = times[mask * stopCount + last] + (durations?.[last + 1][next + 1] ?? 0)
+          if (isBetter(candidate, candidateTime, costs[index], times[index])) {
+            costs[index] = candidate
+            times[index] = candidateTime
+            parent[index] = last
+          }
+        }
+      }
+    }
+
+    const fullMask = stateCount - 1
+    let last = -1
+    let bestDistance = Number.POSITIVE_INFINITY
+    let bestDuration = Number.POSITIVE_INFINITY
+    for (let i = 0; i < stopCount; i++) {
+      const cost = costs[fullMask * stopCount + i] + distances[i + 1][0]
+      const duration = times[fullMask * stopCount + i] + (durations?.[i + 1][0] ?? 0)
+      if (isBetter(cost, duration, bestDistance, bestDuration)) {
+        bestDistance = cost
+        bestDuration = duration
+        last = i
+      }
+    }
+    if (last < 0 || !Number.isFinite(bestDistance)) return null
+    const reversed: number[] = []
+    let mask = fullMask
+    while (last >= 0) {
+      reversed.push(last)
+      const previous = parent[mask * stopCount + last]
+      mask ^= 1 << last
+      last = previous
+    }
+    return reversed.reverse()
+  }
+
+  const remaining = new Set(Array.from({ length: stopCount }, (_, i) => i))
+  const order: number[] = []
+  let current = 0
+  while (remaining.size) {
+    let nearest = -1
+    let nearestDistance = Number.POSITIVE_INFINITY
+    let nearestDuration = Number.POSITIVE_INFINITY
+    for (const stop of remaining) {
+      const distance = distances[current][stop + 1]
+      const duration = durations?.[current][stop + 1] ?? 0
+      if (isBetter(distance, duration, nearestDistance, nearestDuration)) {
+        nearest = stop
+        nearestDistance = distance
+        nearestDuration = duration
+      }
+    }
+    if (nearest < 0 || !Number.isFinite(nearestDistance)) return null
+    order.push(nearest)
+    remaining.delete(nearest)
+    current = nearest + 1
+  }
+
+  let improved = true
+  let passes = 0
+  while (improved && passes++ < 50) {
+    improved = false
+    for (let start = 0; start < order.length - 1; start++) {
+      for (let end = start + 1; end < order.length; end++) {
+        const candidate = [...order.slice(0, start), ...order.slice(start, end + 1).reverse(), ...order.slice(end + 1)]
+        if (isBetter(tourDistance(candidate), tourDuration(candidate), tourDistance(order), tourDuration(order))) {
+          order.splice(0, order.length, ...candidate)
+          improved = true
+        }
+      }
+    }
+  }
+  return order
+}
+
 const round1 = (n: number) => Math.round(n * 10) / 10
 
 /**
@@ -154,12 +307,26 @@ export async function withRoadPath(route: CollectionRoute, depot: LatLng): Promi
   let orderedStops = route.orderedStops
   let road: RoadRoute | null = null
 
-  const trip = await fetchRoadTrip(depot, stopPoints)
-  if (trip) {
-    road = trip
-    orderedStops = trip.order.map((i) => route.orderedStops[i])
-  } else {
-    road = await fetchRoadRoute([depot, ...stopPoints, depot])
+  // Minimize measured road distance (a useful fuel-consumption proxy); use estimated drive time
+  // to break distance ties. The final /route response supplies displayed distance and time.
+  const table = await fetchRoadTable([depot, ...stopPoints])
+  if (table) {
+    const order = optimizeStopOrderByRoadDistance(table.distances, table.durations)
+    if (order) {
+      orderedStops = order.map((i) => route.orderedStops[i])
+      road = await fetchRoadRoute([depot, ...orderedStops.map((s) => [s.latitude, s.longitude] as LatLng), depot])
+    }
+  }
+
+  // Keep a road-following fallback if the matrix or ordered-route request is unavailable.
+  if (!road) {
+    const trip = await fetchRoadTrip(depot, stopPoints)
+    if (trip) {
+      road = trip
+      orderedStops = trip.order.map((i) => route.orderedStops[i])
+    } else {
+      road = await fetchRoadRoute([depot, ...stopPoints, depot])
+    }
   }
 
   if (!road || road.distanceKm <= 0 || route.estimatedDistance <= 0) {
